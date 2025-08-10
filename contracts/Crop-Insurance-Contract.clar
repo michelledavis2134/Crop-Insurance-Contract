@@ -2,6 +2,8 @@
 (define-constant minimum-premium u1000)
 (define-constant coverage-period u144)
 (define-constant payout-multiplier u3)
+(define-constant base-rate u100)
+(define-constant max-risk-score u1000)
 
 (define-data-var insurance-pool uint u0)
 (define-data-var total-policies uint u0)
@@ -34,6 +36,61 @@
 (define-map risk-scores
     (string-ascii 24)
     uint
+)
+
+(define-map location-risk-scores
+    (string-ascii 50)
+    uint
+)
+
+(define-public (calculate-premium
+        (coverage-amount uint)
+        (crop-type (string-ascii 24))
+        (location (string-ascii 50))
+    )
+    (let (
+            (crop-risk (default-to u500 (map-get? risk-scores crop-type)))
+            (location-risk (default-to u500 (map-get? location-risk-scores location)))
+            (total-risk (+ crop-risk location-risk))
+            (risk-factor (/ total-risk max-risk-score))
+            (calculated-premium (/ (* coverage-amount base-rate risk-factor) u10000))
+        )
+        (ok (if (> calculated-premium minimum-premium)
+            calculated-premium
+            minimum-premium
+        ))
+    )
+)
+
+(define-public (purchase-insurance-with-amount
+        (coverage-amount uint)
+        (crop-type (string-ascii 24))
+        (location (string-ascii 50))
+    )
+    (let (
+            (current-height stacks-block-height)
+            (premium (unwrap! (calculate-premium coverage-amount crop-type location)
+                (err u11)
+            ))
+        )
+        (asserts! (>= coverage-amount (* minimum-premium payout-multiplier))
+            (err u12)
+        )
+        (asserts! (is-none (map-get? policies tx-sender)) (err u2))
+        (try! (stx-transfer? premium tx-sender (as-contract tx-sender)))
+        (var-set insurance-pool (+ (var-get insurance-pool) premium))
+        (var-set total-policies (+ (var-get total-policies) u1))
+        (map-set policies tx-sender {
+            premium: premium,
+            coverage-amount: coverage-amount,
+            start-height: current-height,
+            end-height: (+ current-height coverage-period),
+            crop-type: crop-type,
+            location: location,
+            active: true,
+        })
+        (ok true)
+    )
 )
 
 (define-public (purchase-insurance
@@ -122,6 +179,17 @@
     )
 )
 
+(define-public (update-location-risk-score
+        (location (string-ascii 50))
+        (score uint)
+    )
+    (begin
+        (asserts! (is-eq tx-sender (var-get oracle-address)) (err u13))
+        (map-set location-risk-scores location score)
+        (ok true)
+    )
+)
+
 (define-read-only (get-policy (owner principal))
     (map-get? policies owner)
 )
@@ -132,6 +200,10 @@
 
 (define-read-only (get-risk-score (crop-type (string-ascii 24)))
     (map-get? risk-scores crop-type)
+)
+
+(define-read-only (get-location-risk-score (location (string-ascii 50)))
+    (map-get? location-risk-scores location)
 )
 
 (define-public (update-oracle-address (new-address principal))
