@@ -337,3 +337,118 @@
 (define-read-only (get-total-renewals)
     (var-get total-renewals)
 )
+
+;; ===== POLICY STATISTICS & ANALYTICS MODULE =====
+
+;; New Data Maps for Analytics
+(define-map policy-statistics
+    { period: uint }
+    {
+        total-policies: uint,
+        total-premium: uint,
+        total-coverage: uint,
+        successful-claims: uint,
+        failed-claims: uint,
+        renewal-count: uint
+    }
+)
+
+(define-map risk-distribution
+    { risk-level: (string-ascii 20) }
+    { count: uint, total-coverage: uint }
+)
+
+;; Analytics Error Constants
+(define-constant ERR-NO-DATA (err u600))
+(define-constant ERR-INVALID-PERIOD (err u601))
+(define-constant ERR-DIVISION-BY-ZERO (err u602))
+
+;; Analytics Functions
+(define-read-only (get-average-premium (period uint))
+    (let ((stats (unwrap! (map-get? policy-statistics { period: period }) ERR-NO-DATA)))
+        (if (is-eq (get total-policies stats) u0)
+            ERR-DIVISION-BY-ZERO
+            (ok (/ (get total-premium stats) (get total-policies stats)))
+        )
+    )
+)
+
+(define-read-only (get-period-total-coverage (period uint))
+    (let ((stats (unwrap! (map-get? policy-statistics { period: period }) ERR-NO-DATA)))
+        (ok (get total-coverage stats))
+    )
+)
+
+(define-read-only (calculate-success-rate (period uint))
+    (let ((stats (unwrap! (map-get? policy-statistics { period: period }) ERR-NO-DATA))
+          (total-claims (+ (get successful-claims stats) (get failed-claims stats))))
+        (if (is-eq total-claims u0)
+            ERR-DIVISION-BY-ZERO
+            (ok (/ (* (get successful-claims stats) u100) total-claims))
+        )
+    )
+)
+
+(define-read-only (get-risk-distribution-data (risk-level (string-ascii 20)))
+    (ok (map-get? risk-distribution { risk-level: risk-level }))
+)
+
+(define-read-only (calculate-renewal-rate (period uint))
+    (let ((stats (unwrap! (map-get? policy-statistics { period: period }) ERR-NO-DATA)))
+        (if (is-eq (get total-policies stats) u0)
+            ERR-DIVISION-BY-ZERO
+            (ok (/ (* (get renewal-count stats) u100) (get total-policies stats)))
+        )
+    )
+)
+
+(define-read-only (get-period-statistics (period uint))
+    (ok (map-get? policy-statistics { period: period }))
+)
+
+;; Public function to update statistics (called by existing policy functions)
+(define-public (update-policy-statistics (period uint) (premium uint) (coverage uint) (is-renewal bool))
+    (let ((current-stats (default-to 
+              { total-policies: u0, total-premium: u0, total-coverage: u0, 
+                successful-claims: u0, failed-claims: u0, renewal-count: u0 }
+              (map-get? policy-statistics { period: period }))))
+        (ok (map-set policy-statistics { period: period }
+            {
+                total-policies: (+ (get total-policies current-stats) u1),
+                total-premium: (+ (get total-premium current-stats) premium),
+                total-coverage: (+ (get total-coverage current-stats) coverage),
+                successful-claims: (get successful-claims current-stats),
+                failed-claims: (get failed-claims current-stats),
+                renewal-count: (if is-renewal (+ (get renewal-count current-stats) u1) (get renewal-count current-stats))
+            }
+        ))
+    )
+)
+
+;; Function to update claim statistics
+(define-public (update-claim-statistics (period uint) (successful bool))
+    (let ((current-stats (default-to 
+              { total-policies: u0, total-premium: u0, total-coverage: u0, 
+                successful-claims: u0, failed-claims: u0, renewal-count: u0 }
+              (map-get? policy-statistics { period: period }))))
+        (ok (map-set policy-statistics { period: period }
+            (if successful
+                (merge current-stats { successful-claims: (+ (get successful-claims current-stats) u1) })
+                (merge current-stats { failed-claims: (+ (get failed-claims current-stats) u1) })
+            )
+        ))
+    )
+)
+
+;; Function to update risk distribution
+(define-public (update-risk-distribution (risk-level (string-ascii 20)) (coverage uint))
+    (let ((current-dist (default-to { count: u0, total-coverage: u0 }
+                            (map-get? risk-distribution { risk-level: risk-level }))))
+        (ok (map-set risk-distribution { risk-level: risk-level }
+            {
+                count: (+ (get count current-dist) u1),
+                total-coverage: (+ (get total-coverage current-dist) coverage)
+            }
+        ))
+    )
+)
