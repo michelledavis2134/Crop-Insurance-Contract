@@ -349,13 +349,16 @@
         total-coverage: uint,
         successful-claims: uint,
         failed-claims: uint,
-        renewal-count: uint
+        renewal-count: uint,
     }
 )
 
 (define-map risk-distribution
     { risk-level: (string-ascii 20) }
-    { count: uint, total-coverage: uint }
+    {
+        count: uint,
+        total-coverage: uint,
+    }
 )
 
 ;; Analytics Error Constants
@@ -380,8 +383,10 @@
 )
 
 (define-read-only (calculate-success-rate (period uint))
-    (let ((stats (unwrap! (map-get? policy-statistics { period: period }) ERR-NO-DATA))
-          (total-claims (+ (get successful-claims stats) (get failed-claims stats))))
+    (let (
+            (stats (unwrap! (map-get? policy-statistics { period: period }) ERR-NO-DATA))
+            (total-claims (+ (get successful-claims stats) (get failed-claims stats)))
+        )
         (if (is-eq total-claims u0)
             ERR-DIVISION-BY-ZERO
             (ok (/ (* (get successful-claims stats) u100) total-claims))
@@ -407,48 +412,100 @@
 )
 
 ;; Public function to update statistics (called by existing policy functions)
-(define-public (update-policy-statistics (period uint) (premium uint) (coverage uint) (is-renewal bool))
-    (let ((current-stats (default-to 
-              { total-policies: u0, total-premium: u0, total-coverage: u0, 
-                successful-claims: u0, failed-claims: u0, renewal-count: u0 }
-              (map-get? policy-statistics { period: period }))))
-        (ok (map-set policy-statistics { period: period }
-            {
-                total-policies: (+ (get total-policies current-stats) u1),
-                total-premium: (+ (get total-premium current-stats) premium),
-                total-coverage: (+ (get total-coverage current-stats) coverage),
-                successful-claims: (get successful-claims current-stats),
-                failed-claims: (get failed-claims current-stats),
-                renewal-count: (if is-renewal (+ (get renewal-count current-stats) u1) (get renewal-count current-stats))
-            }
-        ))
+(define-public (update-policy-statistics
+        (period uint)
+        (premium uint)
+        (coverage uint)
+        (is-renewal bool)
+    )
+    (let ((current-stats (default-to {
+            total-policies: u0,
+            total-premium: u0,
+            total-coverage: u0,
+            successful-claims: u0,
+            failed-claims: u0,
+            renewal-count: u0,
+        }
+            (map-get? policy-statistics { period: period })
+        )))
+        (ok (map-set policy-statistics { period: period } {
+            total-policies: (+ (get total-policies current-stats) u1),
+            total-premium: (+ (get total-premium current-stats) premium),
+            total-coverage: (+ (get total-coverage current-stats) coverage),
+            successful-claims: (get successful-claims current-stats),
+            failed-claims: (get failed-claims current-stats),
+            renewal-count: (if is-renewal
+                (+ (get renewal-count current-stats) u1)
+                (get renewal-count current-stats)
+            ),
+        }))
     )
 )
 
 ;; Function to update claim statistics
-(define-public (update-claim-statistics (period uint) (successful bool))
-    (let ((current-stats (default-to 
-              { total-policies: u0, total-premium: u0, total-coverage: u0, 
-                successful-claims: u0, failed-claims: u0, renewal-count: u0 }
-              (map-get? policy-statistics { period: period }))))
+(define-public (update-claim-statistics
+        (period uint)
+        (successful bool)
+    )
+    (let ((current-stats (default-to {
+            total-policies: u0,
+            total-premium: u0,
+            total-coverage: u0,
+            successful-claims: u0,
+            failed-claims: u0,
+            renewal-count: u0,
+        }
+            (map-get? policy-statistics { period: period })
+        )))
         (ok (map-set policy-statistics { period: period }
             (if successful
                 (merge current-stats { successful-claims: (+ (get successful-claims current-stats) u1) })
                 (merge current-stats { failed-claims: (+ (get failed-claims current-stats) u1) })
-            )
-        ))
+            )))
     )
 )
 
 ;; Function to update risk distribution
-(define-public (update-risk-distribution (risk-level (string-ascii 20)) (coverage uint))
-    (let ((current-dist (default-to { count: u0, total-coverage: u0 }
-                            (map-get? risk-distribution { risk-level: risk-level }))))
-        (ok (map-set risk-distribution { risk-level: risk-level }
-            {
-                count: (+ (get count current-dist) u1),
-                total-coverage: (+ (get total-coverage current-dist) coverage)
-            }
-        ))
+(define-public (update-risk-distribution
+        (risk-level (string-ascii 20))
+        (coverage uint)
+    )
+    (let ((current-dist (default-to {
+            count: u0,
+            total-coverage: u0,
+        }
+            (map-get? risk-distribution { risk-level: risk-level })
+        )))
+        (ok (map-set risk-distribution { risk-level: risk-level } {
+            count: (+ (get count current-dist) u1),
+            total-coverage: (+ (get total-coverage current-dist) coverage),
+        }))
+    )
+)
+
+(define-public (transfer-policy (to principal))
+    (let (
+            (policy (unwrap! (map-get? policies tx-sender) (err u700)))
+            (has-claim (map-get? claims tx-sender))
+        )
+        (asserts! (get active policy) (err u701))
+        (asserts! (is-none has-claim) (err u702))
+        (asserts! (is-none (map-get? policies to)) (err u703))
+        (asserts! (not (is-eq to tx-sender)) (err u704))
+        (map-set policies to policy)
+        (map-delete policies tx-sender)
+        (let ((history-opt (map-get? renewal-history tx-sender)))
+            (if (is-some history-opt)
+                (let ((history-value (unwrap! history-opt (err u705))))
+                    (begin
+                        (map-set renewal-history to history-value)
+                        (map-delete renewal-history tx-sender)
+                        true
+                    )
+                )
+                true
+            )
+        )
+        (ok true)
     )
 )
